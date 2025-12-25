@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Crowd Run ULTIMATE 2.0</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #a0d8ef; font-family: 'Arial Black', sans-serif; }
+        canvas { display: block; touch-action: none; }
+        #ui {
+            position: absolute; top: 20px; width: 100%; text-align: center;
+            color: white; font-size: 80px; pointer-events: none;
+            text-shadow: 6px 6px 0px #2196F3, -3px -3px 0px #2196F3;
+            letter-spacing: 2px;
+        }
+        #gameover {
+            display: none; position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.8); flex-direction: column; justify-content: center; align-items: center; color: white;
+        }
+        button {
+            padding: 15px 40px; font-size: 28px; background: #FFEB3B; border: none; border-radius: 50px;
+            color: #333; font-weight: bold; cursor: pointer; box-shadow: 0 5px 0 #FBC02D;
+            transition: all 0.1s ease;
+        }
+        button:active { transform: translateY(5px); box-shadow: none; }
+    </style>
+</head>
+<body>
+    <div id="ui"><span id="counter">1</span></div>
+    <div id="gameover" style="display: none;">
+        <h1 id="res-text" style="font-size: 80px; margin-bottom: 30px;">FAILED!</h1>
+        <button onclick="location.reload()">TRY AGAIN</button>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        let scene, camera, renderer, playerGroup;
+        let gates = [], enemies = [], roads = [];
+        let playerCount = 1;
+        let isPlaying = true;
+        let speed = 0.5; // 初期速度を少し上げた
+        let targetX = 0;
+        let boss = null;
+        const PLAYER_SIZE = 0.5; // 群衆一人あたりのサイズ
+        const SPREAD_FACTOR = 0.8; // 群衆の密集度合い
+
+        init();
+        animate();
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xa0d8ef);
+            scene.fog = new THREE.Fog(0xa0d8ef, 20, 150); // フォグ範囲を広げた
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 15, 25);
+            camera.lookAt(0, 0, 0);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.body.appendChild(renderer.domElement);
+
+            const light = new THREE.DirectionalLight(0xffffff, 1.8); // ライトを強くした
+            light.position.set(10, 20, 10);
+            scene.add(light);
+            scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+
+            playerGroup = new THREE.Group();
+            scene.add(playerGroup);
+            updateCrowd(1); // 初期人数
+
+            // 無限っぽく見える道
+            for(let i = 0; i < 15; i++) createRoadSection(-i * 100); // 道のセクションを増やした
+
+            // ステージ構成（ゲートと敵を激しく配置）
+            const STAGE_LENGTH = 80; // ボスまでのステージの長さ
+            for(let i = 1; i < STAGE_LENGTH; i++) {
+                createGateSet(-i * 30); // ゲートの間隔を少し詰めた
+                if(i % 2 === 0 && i < STAGE_LENGTH - 5) createEnemyCrowd(-i * 30 + 10, Math.floor(i * 4 + 10)); // 敵の数を増やした
+            }
+
+            // ボス！
+            createBoss(-STAGE_LENGTH * 30); // 最後のステージの奥にボスを配置
+
+            // 操作：より滑らかに
+            window.addEventListener('touchmove', e => {
+                let x = (e.touches[0].clientX / window.innerWidth) * 2 - 1;
+                targetX = x * 6; // 移動範囲を少し広げた
+                e.preventDefault();
+            }, {passive: false});
+
+            window.addEventListener('resize', onWindowResize);
+            onWindowResize(); // 初期サイズ設定
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function createRoadSection(z) {
+            const geo = new THREE.PlaneGeometry(20, 100); // 道の幅を広げた
+            const mat = new THREE.MeshPhongMaterial({ color: 0xffffff });
+            const road = new THREE.Mesh(geo, mat);
+            road.rotation.x = -Math.PI/2;
+            road.position.z = z;
+            scene.add(road);
+            roads.push(road);
+            
+            // 白いライン
+            const lineGeo = new THREE.PlaneGeometry(0.5, 100);
+            const lineMat = new THREE.MeshBasicMaterial({ color: 0xcccccc });
+            const lineL = new THREE.Mesh(lineGeo, lineMat);
+            lineL.position.set(-9.5, 0.01, 0); // ラインの位置を調整
+            road.add(lineL);
+            const lineR = lineL.clone();
+            lineR.position.x = 9.5;
+            road.add(lineR);
+        }
+
+        function createGateSet(z) {
+            const isMult = Math.random() > 0.5;
+            const val = isMult ? (Math.random() > 0.5 ? 2 : 3) : Math.floor(Math.random() * 20) + 10; // x2, x3, +10～+29
+            const label = isMult ? `x${val}` : `+${val}`;
+            
+            const gateGroup = new THREE.Group();
+
+            // ゲート本体
+            const geo = new THREE.BoxGeometry(8, 7, 0.5); // ゲートを大きくした
+            const mat = new THREE.MeshPhongMaterial({ color: 0x00E5FF, transparent: true, opacity: 0.6 });
+            const gate = new THREE.Mesh(geo, mat);
+            
+            // テキスト表示 (簡易版 - CanvasTextureを使うとよりリアル)
+            const canvas = document.createElement('canvas');
+            canvas.width = 256;
+            canvas.height = 128;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = 'white';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.font = 'bold 80px Arial';
+            ctx.fillStyle = isMult ? 'blue' : 'green';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(label, canvas.width / 2, canvas.height / 2);
+            
+            const texture = new THREE.CanvasTexture(canvas);
+            const textMat = new THREE.MeshBasicMaterial({ map: texture, transparent: true });
+            const textPlane = new THREE.Mesh(new THREE.PlaneGeometry(6, 3), textMat);
+            textPlane.position.z = 0.26; // ゲートの手前に表示
+            gate.add(textPlane);
+
+            gateGroup.add(gate);
+
+            const side = Math.random() > 0.5 ? 1 : -1;
+            gateGroup.position.set(4 * side, 3.5, z); // ゲートの位置を調整
+            gateGroup.userData = { val: val, type: isMult ? 'mult' : 'add', originalColor: mat.color.clone() };
+            
+            scene.add(gateGroup);
+            gates.push(gateGroup);
+        }
+
+        function createEnemyCrowd(z, count) {
+            const enemyGroup = new THREE.Group();
+            enemyGroup.position.set(0, 0, z);
+            for(let i = 0; i < count; i++) {
+                const mesh = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.8, 1.2, 0.8),
+                    new THREE.MeshPhongMaterial({ color: 0xff1744 })
+                );
+                // 敵も少し群衆っぽく並べる
+                const col = i % Math.ceil(Math.sqrt(count));
+                const row = Math.floor(i / Math.ceil(Math.sqrt(count)));
+                mesh.position.set((col - Math.ceil(Math.sqrt(count))/2) * 1.5, 0.6, (row - Math.ceil(Math.sqrt(count))/2) * 1.5);
+                enemyGroup.add(mesh);
+            }
+            enemyGroup.userData = { count: count, active: true };
+            scene.add(enemyGroup);
+            enemies.push(enemyGroup);
+        }
+
+        function createBoss(z) {
+            const bossGeo = new THREE.BoxGeometry(15, 15, 5); // 巨大なボス
+            const bossMat = new THREE.MeshPhongMaterial({ color: 0x8D0000 });
+            boss = new THREE.Mesh(bossGeo, bossMat);
+            boss.position.set(0, 7.5, z);
+            boss.userData = { hp: 500, maxHp: 500, active: false }; // ボスのHP
+            scene.add(boss);
+
+            // HPバー (簡易版)
+            const hpBarBg = new THREE.Mesh(new THREE.PlaneGeometry(12, 1), new THREE.MeshBasicMaterial({ color: 0x333333 }));
+            hpBarBg.position.set(0, 10, 2.6);
+            boss.add(hpBarBg);
+            const hpBar = new THREE.Mesh(new THREE.PlaneGeometry(11, 0.8), new THREE.MeshBasicMaterial({ color: 0x00ff00 }));
+            hpBar.position.set(0, 10, 2.7);
+            hpBar.name = 'hpBar';
+            boss.add(hpBar);
+        }
+
+
+        function updateCrowd(newCount) {
+            playerCount = Math.max(0, newCount);
+            document.getElementById('counter').innerText = playerCount;
+
+            const current = playerGroup.children.length;
+            const target = playerCount;
+
+            if (target > current) {
+                for(let i = current; i < target; i++) {
+                    if (playerGroup.children.length > 500) break; // 無限に増えないように上限
+                    const p = new THREE.Mesh(
+                        new THREE.SphereGeometry(PLAYER_SIZE, 8, 8),
+                        new THREE.MeshPhongMaterial({ color: 0x2196F3 })
+                    );
+                    playerGroup.add(p);
+                }
+            } else if (target < current) {
+                for(let i = 0; i < current - target; i++) {
+                    if (playerGroup.children.length > 0) {
+                        playerGroup.remove(playerGroup.children[0]);
+                    }
+                }
+            }
+            
+            // 群衆の位置を更新 (フォーメーション)
+            let row = 0;
+            let col = 0;
+            const maxCols = Math.ceil(Math.sqrt(playerCount)); // 列の最大数
+            playerGroup.children.forEach((p, index) => {
+                col = index % maxCols;
+                row = Math.floor(index / maxCols);
+
+                p.position.set(
+                    (col - maxCols / 2 + 0.5) * PLAYER_SIZE * SPREAD_FACTOR,
+                    PLAYER_SIZE / 2,
+                    (row - maxCols / 2 + 0.5) * PLAYER_SIZE * SPREAD_FACTOR
+                );
+            });
+
+            if(playerCount <= 0 && isPlaying) endGame(false);
+        }
+
+        function endGame(win) {
+            isPlaying = false;
+            document.getElementById('gameover').style.display = 'flex';
+            document.getElementById('res-text').innerText = win ? "VICTORY!" : "FAILED!";
+        }
+
+        function animate() {
+            if (!isPlaying) {
+                // ゲームオーバー時の処理
+                document.getElementById('gameover').style.display = 'flex';
+                return;
+            }
+            requestAnimationFrame(animate);
+
+            // 移動と操作
+            speed += 0.00005; // 徐々に加速！
+            playerGroup.position.z -= speed;
+            playerGroup.position.x += (targetX - playerGroup.position.x) * 0.15; // スワイプの追従性を調整
+
+            // カメラフォロー（少し遅れてついてくる＆揺れる）
+            camera.position.z = playerGroup.position.z + 20;
+            camera.position.x = playerGroup.position.x * 0.4;
+            camera.lookAt(playerGroup.position.x, 0, playerGroup.position.z - 15); // カメラの注視点を調整
+
+            // 道の再配置 (無限スクロール)
+            roads.forEach(road => {
+                if (camera.position.z - road.position.z > 100) {
+                    road.position.z -= roads.length * 100;
+                }
+            });
+
+            // ゲート判定
+            gates.forEach((gateGroup, i) => {
+                const gate = gateGroup.children[0]; // ゲート本体
+                if (Math.abs(playerGroup.position.z - gateGroup.position.z) < 1 && Math.abs(playerGroup.position.x - gateGroup.position.x) < 4) {
+                    if(gateGroup.userData.type === 'add') updateCrowd(playerCount + gateGroup.userData.val);
+                    else updateCrowd(playerCount * gateGroup.userData.val);
+                    
+                    // 通過エフェクト
+                    new TWEEN.Tween(gate.material).to({ opacity: 0 }, 300).start();
+                    new TWEEN.Tween(gate.scale).to({ x: 1.5, y: 1.5, z: 1.5 }, 300).start();
+                    gateGroup.children.forEach(child => child.visible = false); // テキストなども非表示に
+                    gates.splice(i, 1);
+                }
+            });
+
+            // 敵との激しいバトル
+            enemies.forEach((enemyGroup, i) => {
+                let dist = playerGroup.position.z - enemyGroup.position.z;
+                if (dist < 20 && dist > -10 && enemyGroup.userData.active) { // ある程度近づいたらアクティブに
+                    // 敵がこっちに突進してくる！
+                    enemyGroup.position.x += (playerGroup.position.x - enemyGroup.position.x) * 0.03;
+                }
+                
+                if (Math.abs(dist) < 2 && Math.abs(playerGroup.position.x - enemyGroup.position.x) < 4 && enemyGroup.userData.active) { // 衝突判定
+                    updateCrowd(playerCount - 1);
+                    if(enemyGroup.children.length > 0) enemyGroup.remove(enemyGroup.children[0]);
+                    if(enemyGroup.children.length === 0) {
+                        enemyGroup.userData.active = false;
+                        scene.remove(enemyGroup);
+                        enemies.splice(i, 1);
+                    }
+                }
+            });
+
+            // ボスとのバトル
+            if (boss && Math.abs(playerGroup.position.z - boss.position.z) < 10 && boss.userData.active === false) {
+                // ボス戦開始！
+                boss.userData.active = true;
+                speed = 0.1; // ボス戦中は移動速度を落とす
+            }
+            if (boss && boss.userData.active) {
+                // ボスのHPバー更新
+                const hpBar = boss.getObjectByName('hpBar');
+                if (hpBar) {
+                    hpBar.scale.x = boss.userData.hp / boss.userData.maxHp;
+                    hpBar.position.x = (hpBar.scale.x - 1) * 5.5; // 左寄せにする
+                }
+
+                // プレイヤーがボスに触れているか
+                if (Math.abs(playerGroup.position.z - boss.position.z) < 5 && Math.abs(playerGroup.position.x - boss.position.x) < 8) {
+                    // ボスにダメージ
+                    boss.userData.hp -= playerCount * 0.1; // 人数が多いほどダメージ大
+
+                    // プレイヤーも少しずつ減る (ボスの反撃)
+                    updateCrowd(playerCount - 0.5); 
+
+                    if (boss.userData.hp <= 0) {
+                        scene.remove(boss);
+                        boss = null;
+                        endGame(true); // 勝利！
+                    }
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+    </script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tween.js/18.6.4/tween.min.js"></script>
+</body>
+</html>
